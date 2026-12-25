@@ -1,12 +1,14 @@
 # storybookburrow-timer
 
-A timer and nothing else. Twice a day it starts a posting job that lives in a separate, private repository. This repo holds no content and no tokens.
+A timer. Three times a day it starts a posting job that lives in a separate, private repository. This repo holds no tokens.
+
+`media/` holds pictures for Instagram posts. Instagram can only fetch a picture from a public link, so the pictures that are about to be posted are served from here.
 
 ## Why it exists
 GitHub's built-in schedule often starts hours late or not at all. GitHub's dependable way to wait, an environment wait timer, is free only in public repositories. So the timer lives here.
 
 ## How it works
-1. A run works out the next slot (12:00 or 20:00 US Eastern).
+1. A run works out the next slot (12:00, 16:00 or 20:00 US Eastern).
 2. It waits in an environment whose wait timer covers most of that time (`w-0`, `w-20` … `w-960`, in minutes). Waiting uses no runner time.
 3. It sleeps the last few minutes, starts the posting job, and starts the next run of itself.
 

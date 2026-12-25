@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  SLOTS_UTC: "17:00 01:00"            # 12:00 and 20:00 US Eastern (EST, UTC-5)
+  SLOTS_UTC: "17:00 21:00 01:00"      # 12:00, 16:00 and 20:00 US Eastern (EST, UTC-5)
   TARGET_REPO: Alifk22/storybookburrow-reels
   TARGET_WORKFLOW: publish.yml
 
@@ -49,7 +49,7 @@ jobs:
             # If the chain broke during a posting window, catch up now. The posting job itself
             # refuses to post twice within 5 hours, so this cannot double-post.
             h=$(date -u +%-H)
-            case " 17 18 19 20 1 2 3 " in *" $h "*)
+            case " 17 18 19 20 21 22 23 0 1 2 3 " in *" $h "*)
               if [ -n "$PUBLISH_KEY" ]; then
                 curl -sS -o /dev/null -w "catch-up start: HTTP %{http_code}\n" -X POST \
                   -H "Authorization: Bearer $PUBLISH_KEY" -H "Accept: application/vnd.github+json" \
