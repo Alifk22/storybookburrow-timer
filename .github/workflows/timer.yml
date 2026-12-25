@@ -1,0 +1,128 @@
+name: Timer
+
+# Starts the Instagram posting job in the private repo at fixed times.
+#
+# GitHub's own schedule (cron) is not dependable: it can start hours late or not at all.
+# So this workflow is a chain. Each run:
+#   1. plan  - works out the next slot and picks an environment whose wait timer covers
+#              most of the time until then (environments w-0, w-20 ... w-960, in minutes);
+#   2. fire  - waits in that environment (this uses no runner time), sleeps the last few
+#              minutes, starts the posting job, then starts the next run of this workflow.
+# The cron below is only a restart button: it does nothing while a run is already waiting.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "11 */2 * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  SLOTS_UTC: "17:00 01:00"            # 12:00 and 20:00 US Eastern (EST, UTC-5)
+  TARGET_REPO: Alifk22/storybookburrow-reels
+  TARGET_WORKFLOW: publish.yml
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.p.outputs.go }}
+      env: ${{ steps.p.outputs.env }}
+      target: ${{ steps.p.outputs.target }}
+    steps:
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_KEY: ${{ secrets.PUBLISH_KEY }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            others=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/timer.yml/runs?per_page=30" \
+              -q "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID) | select(.status != \"completed\")] | length")
+            if [ "$others" != "0" ]; then
+              echo "A timer run is already waiting. Nothing to do."
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "No timer run was waiting: restarting the chain."
+            # If the chain broke during a posting window, catch up now. The posting job itself
+            # refuses to post twice within 5 hours, so this cannot double-post.
+            h=$(date -u +%-H)
+            case " 17 18 19 20 1 2 3 " in *" $h "*)
+              if [ -n "$PUBLISH_KEY" ]; then
+                curl -sS -o /dev/null -w "catch-up start: HTTP %{http_code}\n" -X POST \
+                  -H "Authorization: Bearer $PUBLISH_KEY" -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/$TARGET_REPO/actions/workflows/$TARGET_WORKFLOW/dispatches" \
+                  -d '{"ref":"main","inputs":{"mode":"publish"}}'
+              fi;;
+            esac
+          fi
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sys
+          from datetime import datetime, timedelta, timezone
+          now = datetime.now(timezone.utc)
+          cands = []
+          for s in os.environ["SLOTS_UTC"].split():
+              h, m = map(int, s.split(":"))
+              for d in (0, 1):
+                  t = (now + timedelta(days=d)).replace(hour=h, minute=m, second=0, microsecond=0)
+                  if t > now + timedelta(seconds=90):
+                      cands.append(t)
+          target = min(cands)
+          rem = (target - now).total_seconds() / 60
+          wait = max(0, min(960, int((rem - 3) // 20) * 20))
+          print("go=true"); print(f"env=w-{wait}"); print(f"target={int(target.timestamp())}")
+          print(f"Next slot {target.isoformat()}, {rem:.0f} min away, waiting in w-{wait}", file=sys.stderr)
+          PY
+
+  fire:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.plan.outputs.env }}
+    timeout-minutes: 45
+    steps:
+      - name: Sleep until the slot
+        id: s
+        env:
+          TARGET: ${{ needs.plan.outputs.target }}
+        run: |
+          left=$(( TARGET - $(date -u +%s) ))
+          echo "Seconds until the slot: $left"
+          if [ "$left" -gt 1800 ]; then
+            echo "Too early (the wait was cut short). Not starting the posting job; planning again."
+            echo "fire=false" >> "$GITHUB_OUTPUT"
+          elif [ "$left" -lt -10800 ]; then
+            echo "More than 3 hours late. Skipping this slot."
+            echo "fire=false" >> "$GITHUB_OUTPUT"
+          else
+            [ "$left" -gt 0 ] && sleep "$left"
+            echo "fire=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Start the posting job
+        if: steps.s.outputs.fire == 'true'
+        env:
+          PUBLISH_KEY: ${{ secrets.PUBLISH_KEY }}
+        run: |
+          if [ -z "$PUBLISH_KEY" ]; then
+            echo "::error::The PUBLISH_KEY secret is not set, so the posting job was not started."
+            exit 1
+          fi
+          code=$(curl -sS -o /tmp/out -w "%{http_code}" -X POST \
+            -H "Authorization: Bearer $PUBLISH_KEY" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$TARGET_REPO/actions/workflows/$TARGET_WORKFLOW/dispatches" \
+            -d '{"ref":"main","inputs":{"mode":"publish"}}')
+          echo "Posting job start: HTTP $code at $(date -u +%FT%TZ)"
+          if [ "$code" != "204" ] && [ "$code" != "200" ]; then
+            echo "::error::GitHub refused to start the posting job (HTTP $code). Check the PUBLISH_KEY secret."
+            exit 1
+          fi
+      - name: Start the next timer run
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 100   # so the next run plans for the following slot, not this one
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/timer.yml/dispatches" -f ref=main
+          echo "Next timer run started."
